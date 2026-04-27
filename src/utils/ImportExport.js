@@ -1,4 +1,4 @@
-import { MindMap, MindMapNode } from '../models/MindMap'
+import { MindMap, MindMapNode, MindMapConnection } from '../models/MindMap'
 import TextParser from './TextParser'
 
 export class ImportExport {
@@ -175,6 +175,12 @@ export class ImportExport {
         if (parent) {
           parent.children.push(node.id)
         }
+        
+        const connection = new MindMapConnection({
+          fromId: parentId,
+          toId: node.id
+        })
+        mindMap.connections.set(connection.id, connection)
       }
 
       structNode.children.forEach(childStruct => {

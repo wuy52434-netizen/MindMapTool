@@ -7,7 +7,7 @@ const layoutEngine = new LayoutEngine({
   verticalSpacing: 30,
   minNodeWidth: 80,
   minNodeHeight: 45,
-  balanceLayout: true
+  balanceLayout: false
 })
 
 const Canvas = ({
@@ -375,29 +375,29 @@ const Canvas = ({
   }, [handleKeyDown])
 
   const drawConnections = useCallback((ctx) => {
-    const connections = mindMap.getAllConnections()
+    const nodes = mindMap.getAllNodes()
     
-    connections.forEach(conn => {
-      const fromNode = mindMap.getNode(conn.fromId)
-      const toNode = mindMap.getNode(conn.toId)
+    nodes.forEach(node => {
+      if (node.isRoot) return
       
-      if (!fromNode || !toNode) return
+      const parentNode = mindMap.getNode(node.parentId)
+      if (!parentNode) return
 
-      const fromDims = nodeDimensions.get(fromNode.id)
-      const toDims = nodeDimensions.get(toNode.id)
+      const fromDims = nodeDimensions.get(parentNode.id)
+      const toDims = nodeDimensions.get(node.id)
       
-      const fromW = fromDims?.width || fromNode.width
-      const fromH = fromDims?.height || fromNode.height
-      const toW = toDims?.width || toNode.width
-      const toH = toDims?.height || toNode.height
+      const fromW = fromDims?.width || parentNode.width
+      const fromH = fromDims?.height || parentNode.height
+      const toW = toDims?.width || node.width
+      const toH = toDims?.height || node.height
 
-      const toLeft = toNode.x < fromNode.x
+      const toLeft = node.x < parentNode.x
       
-      const fromX = fromNode.x + (toLeft ? -fromW / 2 : fromW / 2)
-      const fromY = fromNode.y
+      const fromX = parentNode.x + (toLeft ? -fromW / 2 : fromW / 2)
+      const fromY = parentNode.y
       
-      const toX = toNode.x + (toLeft ? toW / 2 : -toW / 2)
-      const toY = toNode.y
+      const toX = node.x + (toLeft ? toW / 2 : -toW / 2)
+      const toY = node.y
       
       const controlOffset = Math.abs(toX - fromX) * 0.4
       const controlX1 = fromX + (toLeft ? -controlOffset : controlOffset)
@@ -407,20 +407,12 @@ const Canvas = ({
       ctx.moveTo(fromX, fromY)
       ctx.bezierCurveTo(controlX1, fromY, controlX2, toY, toX, toY)
       
-      ctx.strokeStyle = conn.style.color
-      ctx.lineWidth = conn.style.width
-      ctx.lineCap = conn.style.lineCap
-      
-      if (conn.style.style === 'dashed') {
-        ctx.setLineDash([5, 5])
-      } else if (conn.style.style === 'dotted') {
-        ctx.setLineDash([2, 2])
-      } else {
-        ctx.setLineDash([])
-      }
+      ctx.strokeStyle = '#4a90d9'
+      ctx.lineWidth = 2
+      ctx.lineCap = 'round'
+      ctx.setLineDash([])
       
       ctx.stroke()
-      ctx.setLineDash([])
     })
   }, [mindMap, nodeDimensions])
 
