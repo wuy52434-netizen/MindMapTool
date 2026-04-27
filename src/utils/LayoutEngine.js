@@ -1,11 +1,12 @@
 export class LayoutEngine {
   constructor(options = {}) {
     this.options = {
-      horizontalSpacing: options.horizontalSpacing || 60,
-      verticalSpacing: options.verticalSpacing || 20,
-      nodeWidth: options.nodeWidth || 120,
-      nodeHeight: options.nodeHeight || 40,
-      centerRoot: options.centerRoot !== false
+      horizontalSpacing: options.horizontalSpacing || 80,
+      verticalSpacing: options.verticalSpacing || 25,
+      minNodeWidth: options.minNodeWidth || 80,
+      minNodeHeight: options.minNodeHeight || 40,
+      centerRoot: options.centerRoot !== false,
+      balanceLayout: options.balanceLayout !== false
     }
   }
 
@@ -17,8 +18,9 @@ export class LayoutEngine {
 
     const positions = new Map()
     const subTreeHeights = new Map()
+    const subTreeWidths = new Map()
 
-    this.calculateSubtreeHeights(root, mindMap, subTreeHeights, layoutOptions)
+    this.calculateSubtreeDimensions(root, mindMap, subTreeHeights, subTreeWidths, layoutOptions)
 
     if (layoutOptions.centerRoot) {
       root.x = 0
@@ -26,56 +28,222 @@ export class LayoutEngine {
       positions.set(root.id, { x: 0, y: 0 })
     }
 
-    this.layoutChildren(root, mindMap, positions, subTreeHeights, layoutOptions)
+    if (layoutOptions.balanceLayout) {
+      this.layoutBalanced(root, mindMap, positions, subTreeHeights, subTreeWidths, layoutOptions)
+    } else {
+      this.layoutChildren(root, mindMap, positions, subTreeHeights, subTreeWidths, layoutOptions, 1)
+    }
+
+    this.resolveCollisions(mindMap, positions, layoutOptions)
 
     return {
       root,
       positions,
-      subTreeHeights
+      subTreeHeights,
+      subTreeWidths
     }
   }
 
-  calculateSubtreeHeights(node, mindMap, subTreeHeights, options) {
+  calculateSubtreeDimensions(node, mindMap, subTreeHeights, subTreeWidths, options) {
     const children = mindMap.getChildrenNodes(node.id)
     
     if (children.length === 0) {
-      subTreeHeights.set(node.id, options.nodeHeight)
-      return options.nodeHeight
+      const nodeHeight = Math.max(options.minNodeHeight, node.height)
+      const nodeWidth = Math.max(options.minNodeWidth, node.width)
+      subTreeHeights.set(node.id, nodeHeight)
+      subTreeWidths.set(node.id, nodeWidth)
+      return { height: nodeHeight, width: nodeWidth }
     }
 
     let totalHeight = 0
+    let maxChildWidth = 0
+
     children.forEach(child => {
-      totalHeight += this.calculateSubtreeHeights(child, mindMap, subTreeHeights, options)
+      const dims = this.calculateSubtreeDimensions(child, mindMap, subTreeHeights, subTreeWidths, options)
+      totalHeight += dims.height
+      maxChildWidth = Math.max(maxChildWidth, dims.width)
     })
+    
     totalHeight += (children.length - 1) * options.verticalSpacing
 
-    const nodeHeight = Math.max(options.nodeHeight, totalHeight)
-    subTreeHeights.set(node.id, nodeHeight)
-    return nodeHeight
+    const selfHeight = Math.max(options.minNodeHeight, node.height)
+    const selfWidth = Math.max(options.minNodeWidth, node.width)
+    
+    const subtreeHeight = Math.max(selfHeight, totalHeight)
+    const subtreeWidth = selfWidth + options.horizontalSpacing + maxChildWidth
+
+    subTreeHeights.set(node.id, subtreeHeight)
+    subTreeWidths.set(node.id, subtreeWidth)
+    
+    return { height: subtreeHeight, width: subtreeWidth }
   }
 
-  layoutChildren(parent, mindMap, positions, subTreeHeights, options) {
-    const children = mindMap.getChildrenNodes(parent.id)
+  layoutBalanced(root, mindMap, positions, subTreeHeights, subTreeWidths, options) {
+    const children = mindMap.getChildrenNodes(root.id)
     
     if (children.length === 0) return
 
-    const totalHeight = subTreeHeights.get(parent.id)
-    let currentY = positions.get(parent.id).y - totalHeight / 2 + options.nodeHeight / 2
+    const midPoint = Math.ceil(children.length / 2)
+    const rightChildren = children.slice(0, midPoint)
+    const leftChildren = children.slice(midPoint).reverse()
+
+    if (rightChildren.length > 0) {
+      this.layoutSubtreeWithDirection(
+        root, 
+        rightChildren, 
+        mindMap, 
+        positions, 
+        subTreeHeights, 
+        subTreeWidths, 
+        options, 
+        1
+      )
+    }
+
+    if (leftChildren.length > 0) {
+      this.layoutSubtreeWithDirection(
+        root, 
+        leftChildren, 
+        mindMap, 
+        positions, 
+        subTreeHeights, 
+        subTreeWidths, 
+        options, 
+        -1
+      )
+    }
+  }
+
+  layoutSubtreeWithDirection(
+    parent, 
+    children, 
+    mindMap, 
+    positions, 
+    subTreeHeights, 
+    subTreeWidths, 
+    options, 
+    direction
+  ) {
+    if (children.length === 0) return
+
+    const parentPos = positions.get(parent.id)
+    let totalHeight = 0
+
+    children.forEach(child => {
+      totalHeight += subTreeHeights.get(child.id)
+    })
+    totalHeight += (children.length - 1) * options.verticalSpacing
+
+    let currentY = parentPos.y - totalHeight / 2 + options.minNodeHeight / 2
 
     children.forEach(child => {
       const childHeight = subTreeHeights.get(child.id)
+      const nodeWidth = Math.max(options.minNodeWidth, child.width)
       
-      const childX = positions.get(parent.id).x + options.nodeWidth + options.horizontalSpacing
-      const childY = currentY + childHeight / 2 - options.nodeHeight / 2
+      const childX = parentPos.x + direction * (parent.width / 2 + options.horizontalSpacing + nodeWidth / 2)
+      const childY = currentY + childHeight / 2 - options.minNodeHeight / 2
 
       child.x = childX
       child.y = childY
       positions.set(child.id, { x: childX, y: childY })
 
-      this.layoutChildren(child, mindMap, positions, subTreeHeights, options)
+      const grandChildren = mindMap.getChildrenNodes(child.id)
+      if (grandChildren.length > 0) {
+        this.layoutSubtreeWithDirection(
+          child, 
+          grandChildren, 
+          mindMap, 
+          positions, 
+          subTreeHeights, 
+          subTreeWidths, 
+          options, 
+          direction
+        )
+      }
 
       currentY += childHeight + options.verticalSpacing
     })
+  }
+
+  layoutChildren(parent, mindMap, positions, subTreeHeights, subTreeWidths, options, direction = 1) {
+    const children = mindMap.getChildrenNodes(parent.id)
+    
+    if (children.length === 0) return
+
+    const totalHeight = subTreeHeights.get(parent.id)
+    let currentY = positions.get(parent.id).y - totalHeight / 2 + options.minNodeHeight / 2
+
+    children.forEach(child => {
+      const childHeight = subTreeHeights.get(child.id)
+      const nodeWidth = Math.max(options.minNodeWidth, child.width)
+      
+      const childX = positions.get(parent.id).x + direction * (parent.width / 2 + options.horizontalSpacing + nodeWidth / 2)
+      const childY = currentY + childHeight / 2 - options.minNodeHeight / 2
+
+      child.x = childX
+      child.y = childY
+      positions.set(child.id, { x: childX, y: childY })
+
+      const grandChildren = mindMap.getChildrenNodes(child.id)
+      if (grandChildren.length > 0) {
+        this.layoutChildren(child, mindMap, positions, subTreeHeights, subTreeWidths, options, direction)
+      }
+
+      currentY += childHeight + options.verticalSpacing
+    })
+  }
+
+  resolveCollisions(mindMap, positions, options) {
+    const nodes = mindMap.getAllNodes()
+    const minDistance = options.verticalSpacing
+
+    let hasCollision = true
+    let iterations = 0
+    const maxIterations = 50
+
+    while (hasCollision && iterations < maxIterations) {
+      hasCollision = false
+      iterations++
+
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const nodeA = nodes[i]
+          const nodeB = nodes[j]
+
+          const posA = positions.get(nodeA.id)
+          const posB = positions.get(nodeB.id)
+
+          if (!posA || !posB) continue
+
+          const dx = posA.x - posB.x
+          const dy = posA.y - posB.y
+          const distance = Math.sqrt(dx * dx + dy * dy)
+
+          const minRequiredDistance = Math.max(
+            minDistance,
+            (nodeA.height + nodeB.height) / 2 + minDistance / 2
+          )
+
+          if (distance < minRequiredDistance && distance > 0) {
+            hasCollision = true
+            
+            const overlap = minRequiredDistance - distance
+            const moveX = (dx / distance) * overlap * 0.3
+            const moveY = (dy / distance) * overlap * 0.3
+
+            posA.x += moveX
+            posA.y += moveY
+            posB.x -= moveX
+            posB.y -= moveY
+
+            nodeA.x = posA.x
+            nodeA.y = posA.y
+            nodeB.x = posB.x
+            nodeB.y = posB.y
+          }
+        }
+      }
+    }
   }
 
   layoutRadial(mindMap, options = {}) {
@@ -87,8 +255,8 @@ export class LayoutEngine {
     const positions = new Map()
     const centerX = options.centerX || 0
     const centerY = options.centerY || 0
-    const initialRadius = options.initialRadius || 100
-    const radiusIncrement = options.radiusIncrement || 150
+    const initialRadius = options.initialRadius || 120
+    const radiusIncrement = options.radiusIncrement || 180
 
     root.x = centerX
     root.y = centerY
@@ -114,19 +282,34 @@ export class LayoutEngine {
       })
     }
 
+    this.resolveCollisions(mindMap, positions, layoutOptions)
+
     return { root, positions, levels }
   }
 
   layoutOrganic(mindMap, options = {}) {
-    const iterations = options.iterations || 50
-    const repulsion = options.repulsion || 5000
-    const attraction = options.attraction || 0.01
-    const damping = options.damping || 0.9
+    const iterations = options.iterations || 100
+    const repulsion = options.repulsion || 8000
+    const attraction = options.attraction || 0.005
+    const damping = options.damping || 0.85
+    const layoutOptions = { ...this.options, ...options }
 
     const nodes = mindMap.getAllNodes()
     const velocities = new Map()
 
-    nodes.forEach(node => {
+    const root = mindMap.getRootNode()
+    if (root) {
+      root.x = options.centerX || 0
+      root.y = options.centerY || 0
+    }
+
+    nodes.forEach((node, index) => {
+      if (node.id !== root?.id) {
+        const angle = (index / nodes.length) * 2 * Math.PI
+        const radius = 150 + Math.random() * 50
+        node.x = (root?.x || 0) + radius * Math.cos(angle)
+        node.y = (root?.y || 0) + radius * Math.sin(angle)
+      }
       velocities.set(node.id, { vx: 0, vy: 0 })
     })
 
@@ -139,7 +322,7 @@ export class LayoutEngine {
           const dy = nodeA.y - nodeB.y
           const distance = Math.sqrt(dx * dx + dy * dy) || 1
 
-          if (distance < 200) {
+          if (distance < 300) {
             const force = repulsion / (distance * distance)
             const vel = velocities.get(nodeA.id)
             vel.vx += (dx / distance) * force
@@ -159,7 +342,10 @@ export class LayoutEngine {
         const dy = nodeB.y - nodeA.y
         const distance = Math.sqrt(dx * dx + dy * dy) || 1
 
-        const force = (distance - 100) * attraction
+        const optimalDistance = layoutOptions.horizontalSpacing + 
+          Math.max(nodeA.width, nodeB.width) / 2
+        
+        const force = (distance - optimalDistance) * attraction
         const velA = velocities.get(nodeA.id)
         const velB = velocities.get(nodeB.id)
 
@@ -170,6 +356,8 @@ export class LayoutEngine {
       })
 
       nodes.forEach(node => {
+        if (node.id === root?.id) return
+
         const vel = velocities.get(node.id)
         node.x += vel.vx * damping
         node.y += vel.vy * damping
@@ -182,6 +370,8 @@ export class LayoutEngine {
     nodes.forEach(node => {
       positions.set(node.id, { x: node.x, y: node.y })
     })
+
+    this.resolveCollisions(mindMap, positions, layoutOptions)
 
     return { root: mindMap.getRootNode(), positions }
   }
@@ -222,10 +412,10 @@ export class LayoutEngine {
     let minY = Infinity, maxY = -Infinity
 
     nodes.forEach(node => {
-      minX = Math.min(minX, node.x)
-      maxX = Math.max(maxX, node.x)
-      minY = Math.min(minY, node.y)
-      maxY = Math.max(maxY, node.y)
+      minX = Math.min(minX, node.x - node.width / 2)
+      maxX = Math.max(maxX, node.x + node.width / 2)
+      minY = Math.min(minY, node.y - node.height / 2)
+      maxY = Math.max(maxY, node.y + node.height / 2)
     })
 
     const centerX = (minX + maxX) / 2
@@ -262,6 +452,43 @@ export class LayoutEngine {
     })
 
     return result
+  }
+
+  adjustNodeDimensions(node, text, ctx, options = {}) {
+    const padding = options.padding || 24
+    const minWidth = options.minWidth || 80
+    const minHeight = options.minHeight || 40
+    const maxWidth = options.maxWidth || 300
+
+    if (!ctx) {
+      return {
+        width: Math.max(minWidth, Math.min(maxWidth, text.length * 8 + padding)),
+        height: minHeight
+      }
+    }
+
+    const fontSize = node.style?.fontSize || 14
+    const fontWeight = node.style?.fontWeight || 'normal'
+    
+    ctx.font = `${fontWeight} ${fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`
+
+    const metrics = ctx.measureText(text)
+    let textWidth = metrics.width
+
+    if (textWidth > maxWidth - padding) {
+      const charsPerLine = Math.floor((maxWidth - padding) / (metrics.width / text.length))
+      const lines = Math.ceil(text.length / charsPerLine)
+      
+      return {
+        width: maxWidth,
+        height: Math.max(minHeight, lines * (fontSize + 6) + padding - 6)
+      }
+    }
+
+    return {
+      width: Math.max(minWidth, textWidth + padding),
+      height: Math.max(minHeight, fontSize + padding)
+    }
   }
 }
 
