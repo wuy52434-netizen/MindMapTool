@@ -1,5 +1,14 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react'
+import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
+import LayoutEngine from '../utils/LayoutEngine'
 import '../styles/Canvas.css'
+
+const layoutEngine = new LayoutEngine({
+  horizontalSpacing: 80,
+  verticalSpacing: 30,
+  minNodeWidth: 80,
+  minNodeHeight: 45,
+  balanceLayout: false
+})
 
 const Canvas = ({
   mindMap,
@@ -21,6 +30,144 @@ const Canvas = ({
   const [contextMenu, setContextMenu] = useState(null)
   const lastMousePos = useRef({ x: 0, y: 0 })
 
+  const nodeDimensions = useMemo(() => {
+    const dims = new Map()
+    const nodes = mindMap.getAllNodes()
+    
+    nodes.forEach(node => {
+      const calculated = calculateNodeSize(node)
+      dims.set(node.id, calculated)
+    })
+    
+    return dims
+  }, [mindMap])
+
+  function calculateNodeSize(node) {
+    const padding = node.style?.padding || 24
+    const minWidth = 80
+    const minHeight = 45
+    const maxWidth = 350
+    const fontSize = node.style?.fontSize || 14
+    
+    const text = node.text || ''
+    const estimatedCharWidth = fontSize * 0.6
+    
+    if (text.length === 0) {
+      return { width: minWidth, height: minHeight, lines: [''] }
+    }
+
+    const estimatedWidth = text.length * estimatedCharWidth + padding
+    
+    if (estimatedWidth <= maxWidth) {
+      return {
+        width: Math.max(minWidth, estimatedWidth),
+        height: Math.max(minHeight, fontSize + padding),
+        lines: [text]
+      }
+    }
+
+    const lines = []
+    const words = splitTextForWrapping(text)
+    let currentLine = ''
+    let currentLineWidth = 0
+    const maxLineWidth = maxWidth - padding
+
+    words.forEach(word => {
+      const wordWidth = word.length * estimatedCharWidth
+      const spaceWidth = estimatedCharWidth * 0.5
+
+      if (currentLine === '') {
+        if (wordWidth > maxLineWidth) {
+          const charsPerLine = Math.floor(maxLineWidth / estimatedCharWidth)
+          for (let i = 0; i < word.length; i += charsPerLine) {
+            const part = word.substring(i, i + charsPerLine)
+            if (i > 0 || lines.length > 0) {
+              lines.push(currentLine || part)
+            } else {
+              lines.push(part)
+            }
+            currentLine = ''
+          }
+        } else {
+          currentLine = word
+          currentLineWidth = wordWidth
+        }
+      } else {
+        const newWidth = currentLineWidth + spaceWidth + wordWidth
+        
+        if (newWidth <= maxLineWidth) {
+          currentLine += (isChineseChar(word[0]) ? '' : ' ') + word
+          currentLineWidth = newWidth
+        } else {
+          lines.push(currentLine)
+          
+          if (wordWidth > maxLineWidth) {
+            const charsPerLine = Math.floor(maxLineWidth / estimatedCharWidth)
+            for (let i = 0; i < word.length; i += charsPerLine) {
+              lines.push(word.substring(i, i + charsPerLine))
+            }
+            currentLine = ''
+            currentLineWidth = 0
+          } else {
+            currentLine = word
+            currentLineWidth = wordWidth
+          }
+        }
+      }
+    })
+
+    if (currentLine) {
+      lines.push(currentLine)
+    }
+
+    const lineHeight = fontSize + 6
+    const totalHeight = lines.length * lineHeight + padding
+
+    return {
+      width: maxWidth,
+      height: Math.max(minHeight, totalHeight),
+      lines
+    }
+  }
+
+  function isChineseChar(char) {
+    if (!char) return false
+    const code = char.charCodeAt(0)
+    return (code >= 0x4e00 && code <= 0x9fff) ||
+           (code >= 0x3400 && code <= 0x4dbf) ||
+           (code >= 0x20000 && code <= 0x2a6df)
+  }
+
+  function splitTextForWrapping(text) {
+    const parts = []
+    let current = ''
+    
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i]
+      
+      if (isChineseChar(char)) {
+        if (current.length > 0) {
+          parts.push(current)
+          current = ''
+        }
+        parts.push(char)
+      } else if (/\s/.test(char)) {
+        if (current.length > 0) {
+          parts.push(current)
+          current = ''
+        }
+      } else {
+        current += char
+      }
+    }
+    
+    if (current.length > 0) {
+      parts.push(current)
+    }
+    
+    return parts
+  }
+
   const getCanvasCoordinates = useCallback((clientX, clientY) => {
     if (!containerRef.current) return { x: 0, y: 0 }
     
@@ -36,17 +183,21 @@ const Canvas = ({
     
     for (let i = nodes.length - 1; i >= 0; i--) {
       const node = nodes[i]
+      const dims = nodeDimensions.get(node.id)
+      const width = dims?.width || node.width
+      const height = dims?.height || node.height
+      
       if (
-        x >= node.x - node.width / 2 &&
-        x <= node.x + node.width / 2 &&
-        y >= node.y - node.height / 2 &&
-        y <= node.y + node.height / 2
+        x >= node.x - width / 2 &&
+        x <= node.x + width / 2 &&
+        y >= node.y - height / 2 &&
+        y <= node.y + height / 2
       ) {
         return node
       }
     }
     return null
-  }, [mindMap])
+  }, [mindMap, nodeDimensions])
 
   const handleMouseDown = useCallback((e) => {
     if (e.button === 2) return
@@ -224,44 +375,54 @@ const Canvas = ({
   }, [handleKeyDown])
 
   const drawConnections = useCallback((ctx) => {
-    const connections = mindMap.getAllConnections()
+    const nodes = mindMap.getAllNodes()
     
-    connections.forEach(conn => {
-      const fromNode = mindMap.getNode(conn.fromId)
-      const toNode = mindMap.getNode(conn.toId)
+    nodes.forEach(node => {
+      if (node.isRoot) return
       
-      if (!fromNode || !toNode) return
+      const parentNode = mindMap.getNode(node.parentId)
+      if (!parentNode) return
+
+      const fromDims = nodeDimensions.get(parentNode.id)
+      const toDims = nodeDimensions.get(node.id)
       
-      const fromX = fromNode.x + (toNode.x > fromNode.x ? fromNode.width / 2 : -fromNode.width / 2)
-      const fromY = fromNode.y
-      const toX = toNode.x + (toNode.x > fromNode.x ? -toNode.width / 2 : toNode.width / 2)
-      const toY = toNode.y
+      const fromW = fromDims?.width || parentNode.width
+      const fromH = fromDims?.height || parentNode.height
+      const toW = toDims?.width || node.width
+      const toH = toDims?.height || node.height
+
+      const toLeft = node.x < parentNode.x
       
-      const controlX = (fromX + toX) / 2
+      const fromX = parentNode.x + (toLeft ? -fromW / 2 : fromW / 2)
+      const fromY = parentNode.y
+      
+      const toX = node.x + (toLeft ? toW / 2 : -toW / 2)
+      const toY = node.y
+      
+      const controlOffset = Math.abs(toX - fromX) * 0.4
+      const controlX1 = fromX + (toLeft ? -controlOffset : controlOffset)
+      const controlX2 = toX + (toLeft ? controlOffset : -controlOffset)
       
       ctx.beginPath()
       ctx.moveTo(fromX, fromY)
-      ctx.bezierCurveTo(controlX, fromY, controlX, toY, toX, toY)
+      ctx.bezierCurveTo(controlX1, fromY, controlX2, toY, toX, toY)
       
-      ctx.strokeStyle = conn.style.color
-      ctx.lineWidth = conn.style.width
-      ctx.lineCap = conn.style.lineCap
-      
-      if (conn.style.style === 'dashed') {
-        ctx.setLineDash([5, 5])
-      } else if (conn.style.style === 'dotted') {
-        ctx.setLineDash([2, 2])
-      } else {
-        ctx.setLineDash([])
-      }
+      ctx.strokeStyle = '#4a90d9'
+      ctx.lineWidth = 2
+      ctx.lineCap = 'round'
+      ctx.setLineDash([])
       
       ctx.stroke()
-      ctx.setLineDash([])
     })
-  }, [mindMap])
+  }, [mindMap, nodeDimensions])
 
   const drawNode = useCallback((ctx, node, isSelected) => {
-    const { x, y, width, height, style } = node
+    const dims = nodeDimensions.get(node.id)
+    const width = dims?.width || node.width
+    const height = dims?.height || node.height
+    const lines = dims?.lines || [node.text]
+    const { x, y, style } = node
+    
     const halfW = width / 2
     const halfH = height / 2
     
@@ -269,7 +430,7 @@ const Canvas = ({
     
     if (isSelected) {
       ctx.shadowColor = 'rgba(74, 144, 217, 0.5)'
-      ctx.shadowBlur = 10
+      ctx.shadowBlur = 12
       ctx.shadowOffsetX = 0
       ctx.shadowOffsetY = 0
     }
@@ -278,7 +439,17 @@ const Canvas = ({
     
     if (style.shape === 'rounded' || style.shape === 'rect') {
       const radius = style.shape === 'rounded' ? style.borderRadius : 0
-      ctx.roundRect(x - halfW, y - halfH, width, height, radius)
+      if (ctx.roundRect) {
+        ctx.roundRect(x - halfW, y - halfH, width, height, radius)
+      } else {
+        const r = Math.min(radius, width / 2, height / 2)
+        ctx.moveTo(x - halfW + r, y - halfH)
+        ctx.arcTo(x + halfW, y - halfH, x + halfW, y + halfH, r)
+        ctx.arcTo(x + halfW, y + halfH, x - halfW, y + halfH, r)
+        ctx.arcTo(x - halfW, y + halfH, x - halfW, y - halfH, r)
+        ctx.arcTo(x - halfW, y - halfH, x + halfW, y - halfH, r)
+        ctx.closePath()
+      }
     } else if (style.shape === 'ellipse') {
       ctx.ellipse(x, y, halfW, halfH, 0, 0, Math.PI * 2)
     } else if (style.shape === 'diamond') {
@@ -300,43 +471,31 @@ const Canvas = ({
     
     if (editingNodeId === node.id) return
     
+    const fontSize = style.fontSize || 14
+    const fontWeight = style.fontWeight || 'normal'
+    const lineHeight = fontSize + 6
+    const padding = style.padding || 24
+    
     ctx.save()
     ctx.fillStyle = style.textColor
-    ctx.font = `${style.fontWeight} ${style.fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`
+    ctx.font = `${fontWeight} ${fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     
-    const maxWidth = width - style.padding * 2
-    const words = node.text.split('')
-    let line = ''
-    const lines = []
-    const lineHeight = style.fontSize + 4
+    const totalTextHeight = lines.length * lineHeight
+    let startY = y - totalTextHeight / 2 + lineHeight / 2
     
-    for (let i = 0; i < words.length; i++) {
-      const testLine = line + words[i]
-      const metrics = ctx.measureText(testLine)
-      
-      if (metrics.width > maxWidth && line !== '') {
-        lines.push(line)
-        line = words[i]
-      } else {
-        line = testLine
+    lines.forEach((line, i) => {
+      if (line) {
+        ctx.fillText(line, x, startY + i * lineHeight)
       }
-    }
-    lines.push(line)
-    
-    const totalHeight = lines.length * lineHeight
-    let startY = y - totalHeight / 2 + lineHeight / 2
-    
-    lines.forEach((l, i) => {
-      ctx.fillText(l, x, startY + i * lineHeight)
     })
     
     ctx.restore()
-  }, [editingNodeId])
+  }, [editingNodeId, nodeDimensions])
 
   const drawGrid = useCallback((ctx, width, height) => {
-    const gridSize = 20
+    const gridSize = 25
     const startX = Math.floor(-canvasState.panX / canvasState.zoom / gridSize) * gridSize
     const startY = Math.floor(-canvasState.panY / canvasState.zoom / gridSize) * gridSize
     
@@ -346,7 +505,7 @@ const Canvas = ({
     const visibleEndY = visibleStartY + height / canvasState.zoom
     
     ctx.save()
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.05)'
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.04)'
     ctx.lineWidth = 0.5
     
     for (let x = startX; x < visibleEndX; x += gridSize) {
@@ -400,13 +559,31 @@ const Canvas = ({
     drawConnections(ctx)
     
     const nodes = mindMap.getAllNodes()
-    nodes.forEach(node => {
+    const sortedNodes = [...nodes].sort((a, b) => {
+      const aLevel = getNodeLevel(mindMap, a.id)
+      const bLevel = getNodeLevel(mindMap, b.id)
+      return aLevel - bLevel
+    })
+    
+    sortedNodes.forEach(node => {
       const isSelected = node.id === selectedNodeId
       drawNode(ctx, node, isSelected)
     })
     
     ctx.restore()
   }, [mindMap, selectedNodeId, canvasState, drawGrid, drawConnections, drawNode])
+
+  function getNodeLevel(mindMap, nodeId) {
+    let level = 0
+    let current = mindMap.getNode(nodeId)
+    
+    while (current && current.parentId) {
+      level++
+      current = mindMap.getNode(current.parentId)
+    }
+    
+    return level
+  }
 
   const handleNodeEdit = useCallback((nodeId, newText) => {
     onNodeUpdate(nodeId, { text: newText })
@@ -419,14 +596,18 @@ const Canvas = ({
     const node = mindMap.getNode(editingNodeId)
     if (!node) return null
     
+    const dims = nodeDimensions.get(node.id)
+    const width = dims?.width || node.width
+    const height = dims?.height || node.height
+    
     return {
       x: node.x * canvasState.zoom + canvasState.panX,
       y: node.y * canvasState.zoom + canvasState.panY,
-      width: node.width * canvasState.zoom,
-      height: node.height * canvasState.zoom,
+      width: width * canvasState.zoom,
+      height: height * canvasState.zoom,
       text: node.text
     }
-  }, [editingNodeId, mindMap, canvasState])
+  }, [editingNodeId, mindMap, canvasState, nodeDimensions])
 
   const editingPos = getEditingNodePosition()
 
